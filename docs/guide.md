@@ -31,14 +31,14 @@ When `mode` is omitted, calls run locally if `wda_url`, a `local-` id, or a URL 
 `interact` uses one 0-based addressing model across cloud and local runs:
 
 1. Read the current screen with `direct: [{ type: "state" }]`. The response carries a monotonic `seq` and snapshot refs (`e0`, `e1`, ...).
-2. Target controls by snapshot ref (`{ type: "tap", ref: "e0", seq: 1 }`, `{ type: "fill", ref: "e2", seq: 1, text: "hello" }`), 0-based declarative selectors (`{ type: "tap", text: "Search", index: 0 }`, `desc`, or `res`), visual descriptions (`{ describe }` where supported, or `page.getByDescription(...)` in `code`), or raw coordinates (`{ type: "tap", x: 200, y: 640 }`).
+2. Target controls by snapshot ref (`{ type: "tap", ref: "e0", seq: 1 }`, `{ type: "fill", ref: "e2", seq: 1, text: "hello" }`), 0-based declarative selectors (`{ type: "tap", text: "Search", index: 0 }`, `desc`, or `res`), visual descriptions (`{ describe }` where supported, such as `await phone.tap({ describe: "the search icon" })` in `code`), or raw coordinates (`{ type: "tap", x: 200, y: 640 }`).
 3. If the screen changed, a ref action stops without tapping or typing and returns `stale_ref` with a fresh screen in `output`. Retry only the refused action against the new `seq` and refs.
 
 ## Live View side pane
 
 Open **Live View** from the session side-pane menu to watch phones beside the conversation:
 
-- Active and paused Lusor Cloud runs (`agent`, `interact`, `scrape`, `crawl`, and `search`) appear with an embedded `https://app.lusor.ai` Live View iframe, an **Open in Lusor Dashboard** link, and a **Stop task** button. Idle Cloud phones link directly to the Lusor Dashboard.
+- Active and paused Lusor Cloud runs (`agent`, `interact`, `scrape`, `crawl`, and `search`) stream frames natively from the server into Live View, paint screenshots returned by `interact` and `scrape` calls, and retain the last visible frame when the task finishes. Cloud phones include **Refresh screen**, **Open in Lusor Dashboard**, and **Stop task** (while active).
 - Local Android Emulators, USB and Wi-Fi Android phones, booted macOS iOS Simulators, and WebDriverAgent iPhones appear in the phone picker and stream live while the pane is open.
 - Click a local Android or WebDriverAgent screen to tap, or use **Back** and **Home**. Booted iOS Simulators without WebDriverAgent show live screenshots in view-only mode.
 

@@ -50,7 +50,7 @@ Deterministic `direct` and `code` turns need no model API key. Natural-language 
 
 Open **Live View** from the session side-pane menu to watch a phone beside your Pi Roam conversation:
 
-- **Lusor Cloud runs:** When an agent starts `agent`, `interact`, `scrape`, `crawl`, or `search` on Lusor Cloud, the pane tracks the active or paused task, embeds the validated `https://app.lusor.ai` Live View iframe, and provides **Open in Lusor Dashboard** and **Stop task** actions. When a Cloud phone is idle, start a Lusor Cloud task in chat or open the phone in the Lusor Dashboard.
+- **Lusor Cloud runs:** When an agent starts `agent`, `interact`, `scrape`, `crawl`, or `search` on Lusor Cloud, the pane tracks the active or paused task, streams frames natively from the server into Live View, paints screenshots returned by `interact` and `scrape` calls, and retains the last visible frame when a task finishes. It also provides **Refresh screen**, **Open in Lusor Dashboard**, and **Stop task** actions.
 - **Local phones, emulators, and simulators:** Pick a local device from the phone dropdown to stream frames directly over Pi Roam without opening localhost ports:
   - Android Emulators via direct gRPC (`EmulatorController/streamScreenshot`) with `adb exec-out screencap` fallback.
   - Local Android phones over Wi-Fi (`adb connect` and Wireless Debugging) or USB `adb`.
@@ -80,7 +80,7 @@ All 8 tools register under the `lusor__phone_use__tools` namespace and can be to
 
 - Generational snapshot refs from `{ type: "state" }`: `{ type: "tap", ref: "e0", seq: 1 }` and `{ type: "fill", ref: "e2", seq: 1, text: "query" }`.
 - 0-based declarative selectors: `{ type: "tap", text: "Settings", index: 0 }`, `desc`, or `res`.
-- Visual descriptions (`{ describe }` or `page.getByDescription(...)`) where visual grounding is available.
+- Visual descriptions (`{ describe }`, such as `await phone.tap({ describe: "the search icon" })` in `code`) where visual grounding is available.
 - Raw coordinates: `{ type: "tap", x: 200, y: 640 }`.
 
 When a snapshot ref is outdated, the turn stops without tapping or typing and returns `stale_ref` with a fresh screen in `output`.
