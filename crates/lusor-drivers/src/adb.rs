@@ -1906,6 +1906,9 @@ impl AdbClient {
     /// Dispatches a curved continuous touch path along `waypoints` using `input motionevent`,
     /// falling back cleanly to `input swipe` if the device does not support `motionevent`.
     ///
+    /// Returns `Ok(true)` when the multi-point `motionevent` stream ran, or `Ok(false)` when
+    /// the device fell back to a 2-point straight `input swipe`.
+    ///
     /// # Errors
     ///
     /// Returns an error if `adb` fails.
@@ -1913,31 +1916,33 @@ impl AdbClient {
         &self,
         waypoints: &[crate::humanize::SwipeWaypoint],
         fallback_duration_ms: u32,
-    ) -> Result<(), AdbError> {
+    ) -> Result<bool, AdbError> {
         let Some(first) = waypoints.first() else {
-            return Ok(());
+            return Ok(true);
         };
         let Some(last) = waypoints.last() else {
-            return Ok(());
+            return Ok(true);
         };
         let Some(script) = crate::humanize::build_android_motionevent_script(waypoints) else {
-            return self.swipe(
+            self.swipe(
                 first.point.x,
                 first.point.y,
                 last.point.x,
                 last.point.y,
                 fallback_duration_ms,
-            );
+            )?;
+            return Ok(false);
         };
         let out = self.run_raw(&["shell", &script], "shell input motionevent")?;
         if out.status.code() == Some(42) {
-            return self.swipe(
+            self.swipe(
                 first.point.x,
                 first.point.y,
                 last.point.x,
                 last.point.y,
                 fallback_duration_ms,
-            );
+            )?;
+            return Ok(false);
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1945,13 +1950,14 @@ impl AdbClient {
         let lower = combined.to_ascii_lowercase();
         if !out.status.success() && (lower.contains("unknown command") || lower.contains("usage:"))
         {
-            return self.swipe(
+            self.swipe(
                 first.point.x,
                 first.point.y,
                 last.point.x,
                 last.point.y,
                 fallback_duration_ms,
-            );
+            )?;
+            return Ok(false);
         }
         if !out.status.success() || has_android_shell_error(&combined) {
             return Err(AdbError::CommandFailed {
@@ -1960,7 +1966,7 @@ impl AdbClient {
                 detail: first_diagnostic_line(&stdout, &stderr, out.status.code()),
             });
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Dispatches one Android `KeyEvent` code via `adb shell input keyevent`.
@@ -4638,5 +4644,64 @@ exit 0"#,
         assert!(
             uninstall_logged.contains("-s emu-1 shell pm uninstall --user 0 com.anthropic.claude")
         );
+    }
+
+    #[test]
+    fn swipe_waypoints_dispatches_planned_sleep_delays_and_falls_back_on_exit_42() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = |name: &str| {
+            let p = tmp.path().join(name);
+            std::fs::create_dir_all(&p).expect("create stub dir");
+            p
+        };
+
+        let waypoints = [
+            crate::humanize::SwipeWaypoint {
+                point: crate::interact::Point { x: 100, y: 800 },
+                at_ms: 0,
+            },
+            crate::humanize::SwipeWaypoint {
+                point: crate::interact::Point { x: 112, y: 500 },
+                at_ms: 65,
+            },
+            crate::humanize::SwipeWaypoint {
+                point: crate::interact::Point { x: 100, y: 200 },
+                at_ms: 190,
+            },
+        ];
+
+        let ok_log = tmp.path().join("ok.log");
+        let ok_stub = write_stub_adb(
+            &dir("ok"),
+            &format!("printf '%s\\n' \"$*\" >> \"{}\"\nexit 0", ok_log.display()),
+        );
+        let ok_client = AdbClient::new("emu-1").with_adb_path(ok_stub.display().to_string());
+        assert!(ok_client
+            .swipe_waypoints(&waypoints, 200)
+            .expect("motionevent succeeds"));
+        let ok_logged = std::fs::read_to_string(&ok_log).expect("read ok log");
+        assert!(ok_logged.contains("input motionevent DOWN 100 800"));
+        assert!(
+            ok_logged.contains("sleep 0.065 2>/dev/null || true; input motionevent MOVE 112 500")
+        );
+        assert!(
+            ok_logged.contains("sleep 0.125 2>/dev/null || true; fi; input motionevent UP 100 200")
+        );
+
+        let fallback_log = tmp.path().join("fallback.log");
+        let fallback_stub = write_stub_adb(
+            &dir("fallback"),
+            &format!(
+                "printf '%s\\n' \"$*\" >> \"{}\"\nif [ \"$4\" = \"input\" ] && [ \"$5\" = \"swipe\" ]; then\n  exit 0\nfi\nexit 42",
+                fallback_log.display()
+            ),
+        );
+        let fallback_client =
+            AdbClient::new("emu-1").with_adb_path(fallback_stub.display().to_string());
+        assert!(!fallback_client
+            .swipe_waypoints(&waypoints, 200)
+            .expect("exit 42 falls back to input swipe"));
+        let fallback_logged = std::fs::read_to_string(&fallback_log).expect("read fallback log");
+        assert!(fallback_logged.contains("-s emu-1 shell input swipe 100 800 100 200 200"));
     }
 }

@@ -373,7 +373,8 @@ impl WdaClient {
     ///
     /// # Errors
     ///
-    /// Returns [`WdaError`] on transport or HTTP error.
+    /// Returns [`WdaError::InvalidInput`] when `opts.catch_back_px > 0` (unsupported on the
+    /// WDA `/gestures/swipe` wire contract) or [`WdaError`] on transport or HTTP error.
     pub fn swipe_catch(
         &self,
         start_x: i32,
@@ -383,6 +384,12 @@ impl WdaClient {
         opts: crate::humanize::SwipeCatchOpts,
     ) -> Result<Value, WdaError> {
         let norm = opts.clamped();
+        if norm.catch_back_px > 0 {
+            return Err(WdaError::InvalidInput(format!(
+                "catch_back_px ({}) is not supported by WDA /gestures/swipe; pass 0 or use host-side catch",
+                norm.catch_back_px
+            )));
+        }
         let dx = (i64::from(end_x) - i64::from(start_x)).abs();
         let dy = (i64::from(end_y) - i64::from(start_y)).abs();
         let direction = if dy > dx {

@@ -75,6 +75,18 @@ pub fn resolve_humanize_flag(flag: bool, env_value: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
+/// Resolves effective humanize mode when callers may explicitly set `Some(true)` or `Some(false)`,
+/// preserving explicit `Some(false)` even when `PHONE_CLI_HUMANIZE` is truthy.
+#[must_use]
+pub fn resolve_humanize_option(explicit: Option<bool>, env_value: Option<&str>) -> bool {
+    match explicit {
+        Some(value) => value,
+        None => env_value
+            .and_then(parse_humanize_env_value)
+            .unwrap_or(false),
+    }
+}
+
 /// Lightweight `SplitMix64` PRNG supporting deterministic seeds in tests and entropy seeding live.
 #[derive(Debug, Clone)]
 pub struct HumanizeRng {
@@ -163,6 +175,37 @@ pub struct HumanizedTap {
     pub point: Point,
     /// Contact hold duration in milliseconds (`45..=110`).
     pub hold_ms: u32,
+}
+
+/// Execution outcome for a humanized tap dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HumanizedTapOutcome {
+    /// Effective dispatched point.
+    pub point: Point,
+    /// Planned contact hold duration in milliseconds (`45..=110`).
+    pub hold_ms: u32,
+    /// Whether the underlying driver applied the planned contact hold duration.
+    pub hold_applied: bool,
+}
+
+/// Execution outcome for a humanized swipe dispatch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HumanizedSwipeOutcome {
+    /// Effective swipe start point.
+    pub start: Point,
+    /// Effective swipe end point.
+    pub end: Point,
+    /// Effective swipe duration in milliseconds.
+    pub duration_ms: u32,
+    /// Number of planned trajectory waypoints.
+    pub waypoints: usize,
+    /// Whether intermediate curved waypoints were dispatched continuously by the driver.
+    pub curved: bool,
+    /// Present when the driver collapsed intermediate waypoints to a straight 2-point swipe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limitation: Option<String>,
 }
 
 /// One sampled waypoint along a curved swipe trajectory.
@@ -293,6 +336,14 @@ pub struct SwipeCatchOutcome {
     pub skip_reason: Option<String>,
     /// Driver execution path (`"android-dex"`, `"ios-native-hold"`, `"wda-catch"`, `"host-fallback"`).
     pub mode: String,
+}
+
+impl SwipeCatchOutcome {
+    /// Returns `true` when the catch touch was skipped due to a guard condition.
+    #[must_use]
+    pub const fn catch_skipped(&self) -> bool {
+        self.skip_reason.is_some()
+    }
 }
 
 /// Clamps an `(x, y)` point inside `screen` when positive dimensions are provided, or `>= 0`.
@@ -633,8 +684,23 @@ pub fn plan_host_swipe_catch(
     })
 }
 
+fn write_motionevent_sleep(script: &mut String, delta_ms: u32, trailing_sep: bool) {
+    use std::fmt::Write as _;
+    let clamped = delta_ms.min(60_000);
+    if clamped == 0 {
+        return;
+    }
+    let secs = clamped / 1_000;
+    let millis = clamped % 1_000;
+    let _ = write!(script, "sleep {secs}.{millis:03} 2>/dev/null || true");
+    if trailing_sep {
+        script.push_str("; ");
+    }
+}
+
 /// Builds a single Android shell command dispatching a continuous touch along `waypoints`
-/// via `input motionevent DOWN / MOVE* / UP`.
+/// via `input motionevent DOWN / MOVE* / UP`, honoring inter-waypoint `at_ms` delays via
+/// numeric-only `sleep S.MMM` intervals.
 ///
 /// Exits with code `42` without sending `UP` when `input motionevent DOWN` itself fails
 /// (for example on older Android releases without `input motionevent`), so callers can fall
@@ -646,6 +712,7 @@ pub fn build_android_motionevent_script(waypoints: &[SwipeWaypoint]) -> Option<S
     }
     let first = waypoints.first()?;
     let last = waypoints.last()?;
+    let mut prev_at_ms = first.at_ms;
     let mut script = format!(
         "input motionevent DOWN {} {} || exit 42; rc=0",
         first.point.x.max(0),
@@ -653,12 +720,22 @@ pub fn build_android_motionevent_script(waypoints: &[SwipeWaypoint]) -> Option<S
     );
     for wp in &waypoints[1..waypoints.len() - 1] {
         use std::fmt::Write as _;
+        let delta_ms = wp.at_ms.saturating_sub(prev_at_ms);
+        prev_at_ms = prev_at_ms.max(wp.at_ms);
+        script.push_str("; if [ $rc -eq 0 ]; then ");
+        write_motionevent_sleep(&mut script, delta_ms, true);
         let _ = write!(
             script,
-            "; if [ $rc -eq 0 ]; then input motionevent MOVE {} {} || rc=$?; fi",
+            "input motionevent MOVE {} {} || rc=$?; fi",
             wp.point.x.max(0),
             wp.point.y.max(0)
         );
+    }
+    let last_delta_ms = last.at_ms.saturating_sub(prev_at_ms);
+    if last_delta_ms > 0 {
+        script.push_str("; if [ $rc -eq 0 ]; then ");
+        write_motionevent_sleep(&mut script, last_delta_ms, false);
+        script.push_str("; fi");
     }
     {
         use std::fmt::Write as _;
@@ -852,10 +929,16 @@ mod tests {
         assert!(resolve_humanize_flag(false, Some("1")));
         assert!(!resolve_humanize_flag(false, Some("0")));
         assert!(!resolve_humanize_flag(false, None));
+
+        assert!(!resolve_humanize_option(Some(false), Some("1")));
+        assert!(resolve_humanize_option(Some(true), Some("0")));
+        assert!(resolve_humanize_option(None, Some("1")));
+        assert!(!resolve_humanize_option(None, Some("0")));
+        assert!(!resolve_humanize_option(None, None));
     }
 
     #[test]
-    fn motionevent_script_contains_down_moves_and_up() {
+    fn motionevent_script_contains_down_moves_and_up_with_waypoint_timing() {
         let mut rng = HumanizeRng::new(11);
         let plan = plan_humanized_swipe(
             Point { x: 200, y: 1500 },
@@ -868,6 +951,32 @@ mod tests {
         assert!(script.starts_with("input motionevent DOWN "));
         assert!(script.contains("input motionevent MOVE "));
         assert!(script.contains("input motionevent UP "));
+        assert!(script.contains("sleep 0."));
         assert!(script.contains("exit 42"));
+
+        let timed = build_android_motionevent_script(&[
+            SwipeWaypoint {
+                point: Point { x: 10, y: 20 },
+                at_ms: 0,
+            },
+            SwipeWaypoint {
+                point: Point { x: 15, y: 40 },
+                at_ms: 45,
+            },
+            SwipeWaypoint {
+                point: Point { x: 20, y: 60 },
+                at_ms: 45,
+            },
+            SwipeWaypoint {
+                point: Point { x: 25, y: 80 },
+                at_ms: 1120,
+            },
+        ])
+        .expect("timed script");
+        assert!(timed.contains("sleep 0.045 2>/dev/null || true; input motionevent MOVE 15 40"));
+        assert!(timed.contains("if [ $rc -eq 0 ]; then input motionevent MOVE 20 60"));
+        assert!(timed.contains(
+            "if [ $rc -eq 0 ]; then sleep 1.075 2>/dev/null || true; fi; input motionevent UP 25 80"
+        ));
     }
 }

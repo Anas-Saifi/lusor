@@ -4,6 +4,13 @@ Full release notes are on [GitHub Releases](https://github.com/lusor-ai/lusor/re
 The SDK keeps its own changelog in [`packages/sdk/CHANGELOG.md`](packages/sdk/CHANGELOG.md),
 with the same versions as [`@lusor/sdk`](https://www.npmjs.com/package/@lusor/sdk) on npm.
 
+## 0.7.30 (2026-12-30)
+
+### Fixed
+
+- **Android `clearFocused` SDK guard on Android 12 and older (`packages/local`).** Guarded `input keycombination` Ctrl+A in `AdbDriver.clearFocused` (`packages/local/src/drivers/adb.ts`) behind an Android 13 (API 33) SDK check so Android 12 and older builds skip the broken keycombination call and fall back to `KEYCODE_MOVE_END` plus `KEYCODE_DEL` instead of typing a literal `a` and leaving existing text intact. [#201](https://github.com/lusor-ai/lusor/pull/201) by [@rohitsux](https://github.com/rohitsux).
+- **Android button and row display names in Rust drivers (`crates/lusor-drivers`).** Extended display-only label recovery (`recover_control_name` and `recover_control_names` in `crates/lusor-drivers/src/uiautomator.rs`) to name unnamed clickable Android buttons and multi-child rows by prioritizing title `TextView` nodes, readable `TextView` nodes, and `ImageView` descriptions while skipping password or editable fields, scroll or page containers, and nested interactive controls. [lusor-ai/phone-cli#27](https://github.com/lusor-ai/phone-cli/pull/27) by [@SakifAzwad](https://github.com/SakifAzwad); fixes [lusor-ai/phone-cli#26](https://github.com/lusor-ai/phone-cli/issues/26).
+
 ## 0.7.29 (2026-12-30)
 
 ### Added
